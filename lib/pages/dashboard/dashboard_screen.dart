@@ -157,7 +157,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // ── Recent Scanning — sekarang pakai StreamBuilder ───────
+  // ── Recent Scanning — sekarang pakai StreamBuilder ──────
   Widget _buildRecentCard(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
