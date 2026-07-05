@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../app_colors.dart';
 import '../../services/firebase_service.dart';
@@ -13,6 +14,7 @@ class ScanScreen extends StatefulWidget {
 }
 
 class _ScanScreenState extends State<ScanScreen> {
+  // Status tiap sensor
   final Map<String, bool?> _status = {
     'Temperature': null,
     'Humidity':    null,
@@ -30,9 +32,15 @@ class _ScanScreenState extends State<ScanScreen> {
   bool _isScanning = false;
   bool _isDone     = false;
   String _roomName = '';
-  SensorData? _scannedData; // data sensor hasil scan
+  StreamSubscription? _statusSub;
 
-  // ── Popup input nama ruangan ──────────────────────────────
+  @override
+  void dispose() {
+    _statusSub?.cancel();
+    super.dispose();
+  }
+
+  // ── Popup input nama ruangan ────────────────────────────────
   Future<void> _showRoomDialog() async {
     if (_isScanning || _isDone) return;
 
@@ -44,10 +52,8 @@ class _ScanScreenState extends State<ScanScreen> {
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16)),
-        title: const Text(
-          'Nama Ruangan',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
+        title: const Text('Nama Ruangan',
+            style: TextStyle(fontWeight: FontWeight.bold)),
         content: TextField(
           controller: ctrl,
           autofocus: true,
@@ -91,44 +97,67 @@ class _ScanScreenState extends State<ScanScreen> {
 
     if (result != null && result.isNotEmpty) {
       setState(() => _roomName = result);
-      await _startScan();
+      await _triggerScan();
     }
   }
 
-  // ── Proses scan ───────────────────────────────────────────
-  Future<void> _startScan() async {
+  // ── Trigger IoT via Firebase ────────────────────────────────
+  Future<void> _triggerScan() async {
     setState(() {
       _isScanning = true;
       for (final key in _status.keys) {
-        _status[key] = false;
+        _status[key] = false; // semua loading
       }
     });
 
-    // Ambil data sensor LIVE dari Firebase /sensor
-    SensorData liveData;
-    try {
-      liveData = await FirebaseService.getSensorOnce();
-    } catch (e) {
-      liveData = SensorData.empty();
-    }
+    // 1. Kirim perintah ke Firebase → IoT akan baca ini
+    await FirebaseService.sendScanCommand(lokasi: _roomName);
 
-    // Animasi loading tiap sensor (UI saja, datanya sudah didapat di atas)
-    const delays = [1200, 2000, 2800, 3600];
+    // 2. Pantau status dari Firebase
+    // IoT akan update /command/status: scanning → done
+    _statusSub = FirebaseService.scanStatusStream().listen((status) {
+      print('📡 Status IoT: $status');
+
+      if (status == 'scanning') {
+        // IoT sudah mulai scan, animasikan sensor satu per satu
+        _animateSensors();
+      }
+
+      if (status == 'done') {
+        _statusSub?.cancel();
+        _onScanDone();
+      }
+
+      if (status == 'error') {
+        _statusSub?.cancel();
+        _onScanError();
+      }
+    });
+
+    // Timeout 30 detik — kalau IoT tidak respon
+    Future.delayed(const Duration(seconds: 30), () {
+      if (_isScanning && mounted) {
+        _statusSub?.cancel();
+        _onScanError(msg: 'Timeout: IoT tidak merespon');
+      }
+    });
+  }
+
+  // Animasi loading sensor satu per satu
+  Future<void> _animateSensors() async {
     final keys = _status.keys.toList();
+    const delays = [800, 1600, 2400, 3200];
     for (var i = 0; i < keys.length; i++) {
       await Future.delayed(Duration(milliseconds: delays[i]));
-      if (!mounted) return;
-      setState(() => _status[keys[i]] = true);
+      if (mounted) setState(() => _status[keys[i]] = true);
     }
+  }
 
-    _scannedData = liveData;
-
-    // Simpan ke Firebase /history
+  void _onScanDone() async {
+    // Simpan ke history Firebase
     try {
-      await FirebaseService.saveHistory(
-        lokasi: _roomName,
-        data: liveData,
-      );
+      final data = await FirebaseService.getSensorOnce();
+      await FirebaseService.saveHistory(lokasi: _roomName, data: data);
     } catch (e) {
       debugPrint('Gagal simpan history: $e');
     }
@@ -137,16 +166,37 @@ class _ScanScreenState extends State<ScanScreen> {
       setState(() {
         _isScanning = false;
         _isDone     = true;
+        // Pastikan semua centang
+        for (final key in _status.keys) {
+          _status[key] = true;
+        }
       });
+    }
+  }
+
+  void _onScanError({String msg = 'Scan gagal, cek koneksi IoT'}) {
+    if (mounted) {
+      setState(() {
+        _isScanning = false;
+        _isDone     = false;
+        for (final key in _status.keys) {
+          _status[key] = null;
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: Colors.red,
+        ),
+      );
     }
   }
 
   void _reset() {
     setState(() {
-      _isScanning  = false;
-      _isDone      = false;
-      _roomName    = '';
-      _scannedData = null;
+      _isScanning = false;
+      _isDone     = false;
+      _roomName   = '';
       for (final key in _status.keys) {
         _status[key] = null;
       }
@@ -193,9 +243,7 @@ class _ScanScreenState extends State<ScanScreen> {
                       child: const Text(
                         'View More',
                         style: TextStyle(
-                          color: AppColors.textGrey,
-                          fontSize: 15,
-                        ),
+                            color: AppColors.textGrey, fontSize: 15),
                       ),
                     ),
                 ],
@@ -323,8 +371,7 @@ class _ScanScreenState extends State<ScanScreen> {
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.symmetric(
-          horizontal: 20, vertical: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       decoration: BoxDecoration(
         color: const Color(0xFFF0F4FF),
         borderRadius: BorderRadius.circular(14),

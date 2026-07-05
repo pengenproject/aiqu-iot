@@ -151,4 +151,22 @@ class FirebaseService {
       return entries.first;
     });
   }
+
+  // Kirim perintah scan ke IoT
+  static Future<void> sendScanCommand({required String lokasi}) async {
+    await _db.ref('command').set({
+      'scan':   true,
+      'lokasi': lokasi,
+      'status': 'waiting',
+    });
+  }
+
+  // Stream status scan dari IoT tes
+  static Stream<String> scanStatusStream() {
+    return _db
+        .ref('command/status')
+        .onValue
+        .map((event) => event.snapshot.value?.toString() ?? 'idle');
+  }
+
 }
